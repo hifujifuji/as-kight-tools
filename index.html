@@ -281,6 +281,7 @@
         <button onclick="deleteProfile()">刪除</button>
         <button onclick="exportProfiles()">匯出</button>
         <button onclick="importProfiles()">匯入</button>
+        <button onclick="openTextImport()">貼上匯入</button>
     </div>
 
     <div class="layout">
@@ -385,6 +386,22 @@
                 </details>
             </div>
             <button class="reset-turn-btn" onclick="resetTurn()">回合結束（清除本回合效果、紋章與手動調整）</button>
+        </div>
+    </div>
+
+    <!-- ===== 貼上匯入視窗 ===== -->
+    <div id="importTextOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;overflow:auto;">
+        <div style="max-width:680px;margin:5vh auto;background:var(--surface);border:2px solid var(--border);">
+            <div class="panel-title">貼上匯入角色卡</div>
+            <div style="padding:12px 14px;">
+                <textarea id="importTextArea" style="width:100%;min-height:220px;padding:8px;border:1px solid var(--border-light);background:var(--surface);color:var(--text);font-family:inherit;font-size:13px;line-height:1.6;resize:vertical" placeholder="從角色卡試算表複製整段角色資料貼到這裡"></textarea>
+                <div class="hint" style="margin-top:6px">會帶入：姓名、能力值、戰鬥特技、本質（天賦與追加效果）、型態（追加效果）、紋章，並依角色卡上的命中／迴避數值推定命中能力、迴避能力與調整效果的分配。關鍵字與個人特技等工具沒有的欄位不會匯入。</div>
+                <div id="importTextReport"></div>
+            </div>
+            <div style="padding:10px 14px;border-top:1px solid var(--border-light);display:flex;gap:8px;justify-content:flex-end;">
+                <button onclick="closeTextImport()">取消</button>
+                <button class="primary" id="tiConfirmBtn" onclick="doTextImport()">匯入</button>
+            </div>
         </div>
     </div>
 
@@ -908,6 +925,287 @@
             if (!store.profiles[store.activeId]) store.activeId = Object.keys(store.profiles)[0];
             S = Object.assign(defaultState(), store.profiles[store.activeId]);
             S.manual = Object.assign(defaultState().manual, S.manual);
+        }
+
+        // ============================================================
+        // 貼上匯入：角色卡文字解析
+        // 不依賴換行（試算表複製後可能整段變成單行）
+        // ============================================================
+        // ===TEXT-IMPORT-PARSER-START===
+        function tiNorm(s) {
+            return String(s || '').replace(/[\s　]+/g, '').replace(/[．.・･·]/g, '.');
+        }
+        function tiFindName(list, raw) {
+            const n = tiNorm(raw);
+            const hit = list.find(x => tiNorm(x.name || x) === n);
+            return hit ? (hit.name || hit) : null;
+        }
+        function parseCharacterText(raw) {
+            const rep = { ok: [], warn: [], skip: [] };
+            const text = String(raw || '').replace(/\r\n?/g, '\n');
+            const patch = {};
+
+            // ---- 姓名（截到 性別／年齡／能力值 標籤或行尾為止）----
+            const mName = text.match(/姓名[：:][ 　]*(.{1,50}?)(?=[\s　]+(?:性別|年齡|體能|反應|心智|社交)[：:]|\n|$)/);
+            if (mName) {
+                const nm = mName[1].replace(/（[^）]*）/g, '').replace(/\([^)]*\)/g, '').trim();
+                if (nm) { patch.name = nm; rep.ok.push('姓名：' + nm); }
+            } else {
+                rep.warn.push('未找到「姓名：」，設定檔將以未命名建立。');
+            }
+
+            // ---- 能力值 ----
+            const abl = {};
+            let abn = 0;
+            ABILITIES.forEach(a => {
+                const m = text.match(new RegExp(a + '[：:][ 　]*(\\d+)'));
+                if (m) { abl[a] = parseInt(m[1]); abn++; }
+            });
+            if (abn > 0) {
+                patch.abilities = Object.assign({ '體能': 1, '反應': 1, '心智': 1, '社交': 1 }, abl);
+                rep.ok.push('能力值：' + Object.entries(abl).map(([k, v]) => k + ' ' + v).join('　'));
+                if (abn < 4) rep.warn.push('只找到 ' + abn + ' 項能力值，其餘以 1 帶入。');
+            } else {
+                rep.warn.push('未找到能力值。');
+            }
+
+            // ---- 角色卡宣告的數值（用於推定與驗算）----
+            function declNum(label) {
+                const m = text.match(new RegExp(label + '[：:][ 　]*([＋+－−\\-]?\\d+)'));
+                return m ? parseInt(m[1].replace(/＋/g, '+').replace(/[－−]/g, '-')) : null;
+            }
+            const decl = { hit: declNum('命中'), dodge: declNum('迴避'), support: declNum('支援'), init: declNum('先制'), hp: declNum('耐久') };
+            const fateDecl = declNum('命運點?');
+            if (fateDecl != null) { patch.fate = fateDecl; rep.ok.push('命運點：' + fateDecl); }
+            const apDecl = declNum('行動力');
+            if (apDecl != null) { patch.ap = apDecl; rep.ok.push('行動力：' + apDecl); }
+
+            // ---- 戰鬥特技／個人特技 ----
+            const mFeat = text.match(/【戰鬥特技[：:]([^】]+)】/);
+            if (mFeat) {
+                const fn = tiFindName(FEATS, mFeat[1]);
+                if (fn) { patch.feat = fn; rep.ok.push('戰鬥特技：' + fn); }
+                else rep.warn.push('戰鬥特技「' + mFeat[1].trim() + '」不在資料庫中，未帶入。');
+            }
+            const mPersonal = text.match(/【個人特技[：:]([^】]+)】/);
+            if (mPersonal) rep.skip.push('個人特技「' + mPersonal[1].trim() + '」：工具無此欄位，未匯入。');
+
+            // ---- 關鍵字（僅提示）----
+            const mFirstSec = text.match(/【/);
+            const headPart = text.slice(0, mFirstSec ? mFirstSec.index : text.length);
+            const kwMatches = headPart.match(/[♦◆]/g);
+            if (kwMatches) rep.skip.push('關鍵字 ' + kwMatches.length + ' 個：工具無此欄位，未匯入。');
+
+            // ---- 區段切割 ----
+            function section(startRe) {
+                const m = text.match(startRe);
+                if (!m) return null;
+                const rest = text.slice(m.index + m[0].length);
+                const em = rest.match(/【(?:本質|型態|紋章|戰鬥特技|個人特技)[：:】]/);
+                return { head: m, body: em ? rest.slice(0, em.index) : rest };
+            }
+            const extraRe = () => /[□☐]\s*([^\s　〔（(\n]+)/g;
+
+            // ---- 本質 ----
+            let essName = '';
+            const matchedEssExtras = [];
+            const essSec = section(/【本質[：:]([^】]+)】/);
+            if (essSec) {
+                essName = tiFindName(Object.keys(ESSENCES), essSec.head[1]) || '';
+                if (essName) {
+                    patch.essence = essName;
+                    rep.ok.push('本質：' + essName);
+                    const eData = ESSENCES[essName];
+                    const mT = essSec.body.match(/本質天賦[：:][ 　]*([^\s　〔\n]+)/);
+                    if (mT) {
+                        const tn = tiFindName(eData.talents, mT[1]);
+                        if (tn) { patch.talent = tn; rep.ok.push('本質天賦：' + tn); }
+                        else rep.warn.push('本質天賦「' + mT[1] + '」不在「' + essName + '」資料中，未帶入。');
+                    } else {
+                        rep.skip.push('未找到本質天賦，維持未選。');
+                    }
+                    const pool = [...eData.extras, ...ESSENCE_GENERIC];
+                    let m2; const re = extraRe();
+                    while ((m2 = re.exec(essSec.body)) !== null) {
+                        const en = tiFindName(pool, m2[1]);
+                        if (en) { if (!matchedEssExtras.includes(en)) matchedEssExtras.push(en); }
+                        else rep.warn.push('本質追加效果「' + m2[1] + '」無法對應，未帶入。');
+                    }
+                    if (matchedEssExtras.length) { patch.essenceExtras = matchedEssExtras; rep.ok.push('本質追加效果：' + matchedEssExtras.join('、')); }
+                } else {
+                    rep.warn.push('本質「' + essSec.head[1].trim() + '」不在資料庫中。');
+                }
+            } else {
+                rep.warn.push('未找到【本質】區段。');
+            }
+
+            // ---- 型態 ----
+            let formName = '';
+            const matchedFormExtras = [];
+            const formSec = section(/【型態[：:]([^】]+)】/);
+            if (formSec) {
+                formName = tiFindName(Object.keys(FORMS), formSec.head[1]) || '';
+                if (formName) {
+                    patch.form = formName;
+                    rep.ok.push('型態：' + formName);
+                    const pool = [...FORMS[formName].extras, ...FORM_GENERIC];
+                    let m2; const re = extraRe();
+                    while ((m2 = re.exec(formSec.body)) !== null) {
+                        const en = tiFindName(pool, m2[1]);
+                        if (en) { if (!matchedFormExtras.includes(en)) matchedFormExtras.push(en); }
+                        else rep.warn.push('型態追加效果「' + m2[1] + '」無法對應，未帶入。');
+                    }
+                    if (matchedFormExtras.length) { patch.formExtras = matchedFormExtras; rep.ok.push('型態追加效果：' + matchedFormExtras.join('、')); }
+                    // 傷害能力推定：以宣告傷害的固定值比對
+                    const fAb = FORMS[formName].abilities;
+                    patch.dmgAbility = fAb[0];
+                    const mDmg = text.match(/傷害[：:][ 　]*\d+D6(?:[+＋][ 　]*(\d+))?/);
+                    if (mDmg && mDmg[1] != null && patch.abilities) {
+                        const flat = parseInt(mDmg[1]);
+                        const found = fAb.find(a => (patch.abilities[a] || 0) === flat);
+                        if (found) patch.dmgAbility = found;
+                    }
+                } else {
+                    rep.warn.push('型態「' + formSec.head[1].trim() + '」不在資料庫中。');
+                }
+            } else {
+                rep.warn.push('未找到【型態】區段。');
+            }
+
+            // ---- 紋章 ----
+            const embSec = section(/【紋章】/);
+            if (embSec) {
+                const got = [];
+                let m2; const emRe = /[◼■◆♦]\s*(?:[0-9０-９★]+[\s　]+)?([^\s　〔（(\n]+)/g;
+                while ((m2 = emRe.exec(embSec.body)) !== null) {
+                    const en = tiFindName(EMBLEMS, m2[1]);
+                    if (en) { if (!got.includes(en)) got.push(en); }
+                    else rep.warn.push('紋章「' + m2[1] + '」無法對應，未帶入。');
+                }
+                if (got.length) { patch.emblems = got; rep.ok.push('紋章：' + got.join('、')); }
+            }
+
+            // ---- 命中／迴避能力與「本質調整／武裝調整」分配推定 ----
+            const eD = ESSENCES[essName], fD = FORMS[formName];
+            if (eD && fD && patch.abilities && decl.hit != null && decl.dodge != null) {
+                const ab = a => patch.abilities[a] || 0;
+                const assignEffs = [];
+                if (matchedEssExtras.includes('本質調整')) assignEffs.push('本質調整');
+                if (matchedFormExtras.includes('武裝調整')) assignEffs.push('武裝調整');
+                const PAIRS = [['hit', 'dodge'], ['hit', 'support'], ['dodge', 'support']];
+                function combos(n) {
+                    if (n <= 0) return [[]];
+                    const out = [];
+                    combos(n - 1).forEach(r => PAIRS.forEach(p => out.push([p, ...r])));
+                    return out;
+                }
+                let best = null;
+                outer:
+                for (const ha of ['反應', '體能', '心智']) {
+                    for (const da of ['體能', '反應', '心智']) {
+                        for (const cb of combos(assignEffs.length)) {
+                            const add = { hit: 0, dodge: 0, support: 0 };
+                            cb.forEach(p => { add[p[0]]++; add[p[1]]++; });
+                            const ch = ab(ha) + eD.hit + fD.hit + add.hit;
+                            const cd = ab(da) + 7 + eD.dodge + fD.dodge + add.dodge;
+                            const cs = ab('社交') + eD.support + fD.support + add.support;
+                            if (ch === decl.hit && cd === decl.dodge && (decl.support == null || cs === decl.support)) {
+                                best = { ha, da, cb };
+                                break outer;
+                            }
+                        }
+                    }
+                }
+                const KEY_LABEL = { hit: '命中', dodge: '迴避', support: '支援' };
+                if (best) {
+                    patch.hitAbility = best.ha;
+                    patch.dodgeAbility = best.da;
+                    if (assignEffs.length) {
+                        patch.assigns = {};
+                        assignEffs.forEach((n, i) => { patch.assigns[n] = best.cb[i]; });
+                        rep.ok.push('依角色卡數值推定：命中用' + best.ha + '、迴避用' + best.da + '；' +
+                            assignEffs.map((n, i) => n + '分配至' + best.cb[i].map(k => KEY_LABEL[k]).join('與')).join('，') + '。');
+                    } else {
+                        rep.ok.push('命中／迴避／支援與角色卡宣告一致（命中用' + best.ha + '、迴避用' + best.da + '）。');
+                    }
+                } else {
+                    rep.warn.push('無法重現角色卡上的命中 ' + decl.hit + '／迴避 ' + decl.dodge +
+                        (decl.support != null ? '／支援 ' + decl.support : '') + '，命中／迴避能力與調整效果維持預設，請自行確認。');
+                }
+                // 驗算：耐久與先制
+                if (decl.hp != null) {
+                    let hp = eD.hp;
+                    matchedEssExtras.forEach(n => {
+                        const x = [...eD.extras, ...ESSENCE_GENERIC].find(z => z.name === n);
+                        if (x && x.passive && x.passive.hp) hp += x.passive.hp;
+                    });
+                    if (hp !== decl.hp) rep.warn.push('耐久驗算：工具計算為 ' + hp + '，角色卡為 ' + decl.hp + '。');
+                }
+                if (decl.init != null) {
+                    const init = Math.floor((ab('反應') + ab('心智')) / 2);
+                    if (init !== decl.init) rep.warn.push('先制驗算：工具計算為 ' + init + '，角色卡為 ' + decl.init + '。');
+                }
+            }
+
+            if (fateDecl == null && patch.essence) {
+                const used = (patch.essenceExtras || []).length + (patch.formExtras || []).length;
+                if (used > 5) rep.skip.push('文字中未找到命運點，維持預設 5（已選追加效果 ' + used + ' 個，如有超出請自行修改命運點）。');
+            }
+
+            const found = !!(patch.name || patch.essence || patch.form);
+            return { patch, rep, found };
+        }
+        // ===TEXT-IMPORT-PARSER-END===
+
+        // ---- 貼上匯入視窗 ----
+        let tiDone = false;
+        function openTextImport() {
+            tiDone = false;
+            document.getElementById('importTextArea').value = '';
+            document.getElementById('importTextArea').style.display = '';
+            document.getElementById('importTextReport').innerHTML = '';
+            document.getElementById('tiConfirmBtn').textContent = '匯入';
+            document.getElementById('importTextOverlay').style.display = 'block';
+            document.getElementById('importTextArea').focus();
+        }
+        function closeTextImport() {
+            document.getElementById('importTextOverlay').style.display = 'none';
+        }
+        function renderTiReport(rep, createdName) {
+            const li = [];
+            if (createdName !== null) li.push('<li style="font-weight:700">已建立設定檔「' + esc(createdName || '（未命名）') + '」。</li>');
+            rep.ok.forEach(t => li.push('<li>' + esc(t) + '</li>'));
+            rep.warn.forEach(t => li.push('<li style="color:var(--negative)">' + esc(t) + '</li>'));
+            rep.skip.forEach(t => li.push('<li style="color:var(--text-muted)">' + esc(t) + '</li>'));
+            document.getElementById('importTextReport').innerHTML =
+                '<ul style="margin:10px 0 0 18px;font-size:12px;line-height:1.7">' + li.join('') + '</ul>';
+        }
+        function doTextImport() {
+            if (tiDone) { closeTextImport(); return; }
+            const raw = document.getElementById('importTextArea').value;
+            const { patch, rep, found } = parseCharacterText(raw);
+            if (!found) {
+                rep.warn.unshift('無法辨識角色卡內容（找不到姓名、本質或型態），請確認貼上的格式。');
+                renderTiReport(rep, null);
+                return;
+            }
+            const st = Object.assign(defaultState(), patch);
+            saveNow();
+            let id = null;
+            if (st.name) {
+                const dup = Object.keys(store.profiles).find(pid => (store.profiles[pid].name || '') === st.name);
+                if (dup && confirm('已有同名設定檔「' + st.name + '」。\n確定＝覆蓋既有設定檔　取消＝另存為新設定檔')) id = dup;
+            }
+            if (!id) id = 'p' + Date.now();
+            store.profiles[id] = st;
+            store.activeId = id;
+            S = st;
+            saveNow();
+            renderAll();
+            tiDone = true;
+            document.getElementById('importTextArea').style.display = 'none';
+            renderTiReport(rep, st.name);
+            document.getElementById('tiConfirmBtn').textContent = '完成';
         }
 
         // ============================================================
