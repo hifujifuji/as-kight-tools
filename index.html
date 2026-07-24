@@ -381,11 +381,11 @@
                     <summary>手動調整</summary>
                     <div class="details-body">
                         <div class="manual-grid" id="manualGrid"></div>
-                        <div class="hint" style="margin-top:8px">無法自動換算的效果（如獸王當千的每敵加值、炎之魔劍的終極傷害）請使用手動調整。</div>
+                        <div class="hint" style="margin-top:8px">無法自動換算的效果（如獸王當千的每敵加值、炎之魔劍的終極傷害）請使用手動調整。獲得或消耗額外行動力的效果（如燃燒者的覺醒、額外行動、渾沌之影）請用「行動力±」。</div>
                     </div>
                 </details>
             </div>
-            <button class="reset-turn-btn" onclick="resetTurn()">回合結束（清除本回合效果、紋章與手動調整）</button>
+            <button class="reset-turn-btn" onclick="resetTurn()">回合開始（重置行動力與本回合效果、紋章、手動調整；席茲自動獲得飛行）</button>
         </div>
     </div>
 
@@ -829,7 +829,8 @@
                 rengaMode: '', chargeAP: 0,
                 assaultMode: '', assaultAbility: '體能', assaultRegions: 2, assaultDistance: 1,
                 biteStacks: 0, biteAbility: '體能',
-                manual: { hit: 0, adv: 0, dis: 0, dice: 0, flat: 0, dodge: 0 }
+                useOn: {}, useCounts: {}, moveSquares: 0,
+                manual: { hit: 0, adv: 0, dis: 0, dice: 0, flat: 0, dodge: 0, ap: 0 }
             };
         }
 
@@ -891,6 +892,7 @@
             delete store.profiles[store.activeId];
             store.activeId = Object.keys(store.profiles)[0];
             S = Object.assign(defaultState(), store.profiles[store.activeId]);
+            S.manual = Object.assign(defaultState().manual, S.manual);
             saveNow(); renderAll();
         }
         function exportProfiles() {
@@ -1265,6 +1267,20 @@
             return sharp ? -2 : -3;
         }
 
+        // ---- 行動力 ----
+        function apCostOf(cost) {
+            const m = String(cost || '').match(/(\d+)[ 　]*行動力/);
+            return m ? parseInt(m[1]) : 0;
+        }
+        // 可在「持有效果速查」勾選使用的效果：需要行動力、且沒有專屬的回合勾選介面
+        function trackableUse(x) {
+            return apCostOf(x.cost) > 0 && !x.turn && !['renga', 'charge', 'assault'].includes(x.special || '');
+        }
+        function moveApCost() {
+            const extra = Math.max(0, (Number(S.moveSquares) || 0) - 1);
+            return S.essence === '席茲' ? Math.ceil(extra / 2) : extra;
+        }
+
         function calc() {
             const bd = { hit: [], dmg: [], adv: [], notes: [] };
             const e = essenceData(), f = formData();
@@ -1455,6 +1471,30 @@
                 }
             });
 
+            // ---------- 行動力 ----------
+            const apDetail = [];
+            let apUsed = 0;
+            allOwned().forEach(x => {
+                if (x.turn && S.turnOn[x.name]) {
+                    const c = apCostOf(x.cost);
+                    if (c) { apUsed += c; apDetail.push([x.name, c]); }
+                }
+            });
+            if (S.form === '牙' && S.rengaMode) { apUsed += 1; apDetail.push([S.rengaMode, 1]); }
+            if (S.form === '爪' && S.chargeAP > 0) { apUsed += S.chargeAP; apDetail.push(['蓄力', S.chargeAP]); }
+            if (S.form === '角' && S.assaultMode) { apUsed += 1; apDetail.push([S.assaultMode, 1]); }
+            allOwned().forEach(x => {
+                if (trackableUse(x) && S.useOn[x.name]) {
+                    const n = Math.max(1, S.useCounts[x.name] || 1);
+                    const c = apCostOf(x.cost) * n;
+                    apUsed += c; apDetail.push([x.name + (n > 1 ? ' ×' + n : ''), c]);
+                }
+            });
+            const mvCost = moveApCost();
+            if (mvCost > 0) { apUsed += mvCost; apDetail.push(['移動 ' + S.moveSquares + ' 格', mvCost]); }
+            const apTotal = (Number(S.ap) || 0) + Number(S.manual.ap || 0);
+            const apRemain = apTotal - apUsed;
+
             const net = adv - dis;
             const hitDice = net > 0 ? (2 + net) + 'B6' : net < 0 ? (2 - net) + 'W6' : '2D6';
             const hitStr = hitDice + (hit >= 0 ? '+' + hit : String(hit));
@@ -1462,7 +1502,7 @@
                 ? totalDice + 'D6' + (totalFlat > 0 ? '+' + totalFlat : totalFlat < 0 ? String(totalFlat) : '')
                 : String(totalFlat);
 
-            return { hit, adv, dis, net, hitStr, dmgStr, totalDice, totalFlat, dodge, support, init, hp, rMin, rMax, bd };
+            return { hit, adv, dis, net, hitStr, dmgStr, totalDice, totalFlat, dodge, support, init, hp, rMin, rMax, apUsed, apTotal, apRemain, apDetail, bd };
         }
 
         // ============================================================
@@ -1625,6 +1665,16 @@
         function renderTurnEffects() {
             let html = '';
 
+            // 移動格數（第一格免費）
+            if (S.essence && S.form) {
+                const mvCost = moveApCost();
+                html += `<div class="turn-row"><b>移動格數</b>
+                    <input type="number" min="0" value="${S.moveSquares || 0}" onchange="setNum('moveSquares', this.value)">
+                    <span class="t-meta">第 1 格免費，${S.essence === '席茲' ? '席茲其後每 2 格扣 1 行動力' : '其後每格扣 1 行動力'}</span>
+                    <span class="t-effect">${mvCost > 0 ? '行動力 −' + mvCost : '不扣行動力'}</span>
+                </div>`;
+            }
+
             // 牙：連牙模式
             if (S.form === '牙') {
                 const sharp = S.formExtras.includes('銳牙');
@@ -1745,14 +1795,26 @@
             function group(title, items) {
                 if (!items.length) return;
                 sections.push(`<div style="border-top:1px solid var(--border-light);margin:8px 0 4px;padding-top:6px;font-size:11px;color:var(--text-muted)">${esc(title)}</div>` +
-                    items.map(x => `
+                    items.map(x => {
+                        const track = trackableUse(x);
+                        const on = track && !!S.useOn[x.name];
+                        const ctrl = track
+                            ? `<input type="checkbox" ${on ? 'checked' : ''} onchange="toggleUse('${esc(x.name)}', this.checked)" title="本回合使用（自動扣行動力）">`
+                            : '';
+                        const counter = on
+                            ? `<span class="effect-meta">使用次數</span><input type="number" min="1" value="${S.useCounts[x.name] || 1}" style="width:44px;padding:2px 4px;font-size:12px" onchange="setUseCount('${esc(x.name)}', this.value)">`
+                            : '';
+                        return `
                         <div class="effect-item">
+                            ${ctrl}
                             <div class="effect-main">
                                 <span class="effect-name">${esc(x.name)}</span>
                                 <span class="effect-meta">${esc(x.timing || '')}${x.cost ? '｜' + esc(x.cost) : ''}</span>
+                                ${counter}
                                 <div class="effect-desc">${esc(x.desc)}</div>
                             </div>
-                        </div>`).join(''));
+                        </div>`;
+                    }).join(''));
             }
 
             const talent = e.talents.find(t => t.name === S.talent);
@@ -1765,7 +1827,9 @@
             const ft = FEATS.find(x => x.name === S.feat);
             group('戰鬥特技', ft ? [{ name: ft.name, timing: '', cost: '', desc: ft.desc }] : []);
 
-            el.innerHTML = sections.length ? sections.join('') : '<div class="hint">尚未持有任何效果。</div>';
+            el.innerHTML = sections.length
+                ? '<div class="hint">需要行動力、且未列在「本回合使用的效果」的效果，可在此勾選使用並填次數，自動扣除行動力。</div>' + sections.join('')
+                : '<div class="hint">尚未持有任何效果。</div>';
         }
 
         function renderEmblemOwn() {
@@ -1781,7 +1845,7 @@
         }
 
         function renderManual() {
-            const fields = [['hit', '命中±'], ['adv', '優勢+'], ['dis', '劣勢+'], ['dice', '傷害D6±'], ['flat', '傷害固定±'], ['dodge', '迴避±']];
+            const fields = [['hit', '命中±'], ['adv', '優勢+'], ['dis', '劣勢+'], ['dice', '傷害D6±'], ['flat', '傷害固定±'], ['dodge', '迴避±'], ['ap', '行動力±']];
             document.getElementById('manualGrid').innerHTML = fields.map(([k, label]) => `
                 <div class="manual-cell"><label>${label}</label>
                 <input type="number" value="${S.manual[k] || 0}" onchange="setManual('${k}', this.value)"></div>`).join('');
@@ -1806,16 +1870,20 @@
                 r.net < 0 ? `劣勢${-r.net}：擲${2 - r.net}顆取低2顆` : '無優劣勢';
             document.getElementById('dmgSub').textContent = r.totalDice + '顆D6＋固定值' + r.totalFlat;
 
+            const apVal = (r.apRemain < 0 ? `<span style="color:var(--negative)">${r.apRemain}</span>` : r.apRemain) +
+                `<span style="font-size:11px;color:var(--text-muted)">／${r.apTotal}</span>`;
             document.getElementById('statCells').innerHTML = [
                 ['迴避', r.dodge], ['支援', fmtMod(r.support)], ['先制', r.init],
-                ['耐久', r.hp], ['射程', r.rMin + '～' + r.rMax], ['行動力', S.ap]
+                ['耐久', r.hp], ['射程', r.rMin + '～' + r.rMax], ['行動力', apVal]
             ].map(([k, v]) => `<div class="stat-cell"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
 
             const hitParts = r.bd.hit.map(([l, v]) => `${esc(l)}<b class="${v >= 0 ? 'pos' : 'neg'}">${fmtMod(v)}</b>`).join('　');
             const advParts = r.bd.adv.length ? '　｜　' + r.bd.adv.map(([l, v]) => `${esc(l)}<b class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '優勢+' + v : '劣勢' + v}</b>`).join('　') : '';
             const dmgParts = r.bd.dmg.map(([l, v]) => `${esc(l)}<b>${typeof v === 'number' ? fmtMod(v) : '+' + v}</b>`).join('　');
+            const apParts = r.apDetail.map(([l, v]) => `${esc(l)}<b class="neg">−${v}</b>`).join('　');
             document.getElementById('breakdown').innerHTML =
-                `<div>命中明細：${hitParts}${advParts}</div><div>傷害明細：${dmgParts}</div>`;
+                `<div>命中明細：${hitParts}${advParts}</div><div>傷害明細：${dmgParts}</div>` +
+                `<div>行動力明細：共 <b>${r.apTotal}</b>　剩餘 <b class="${r.apRemain < 0 ? 'neg' : 'pos'}">${r.apRemain}</b>${apParts ? '　｜　' + apParts : ''}</div>`;
 
             const notesEl = document.getElementById('notesList');
             if (r.bd.notes.length) {
@@ -1917,9 +1985,14 @@
         function resetTurn() {
             S.turnOn = {}; S.turnInputs = {}; S.emblemOn = {};
             S.rengaMode = ''; S.chargeAP = 0; S.assaultMode = ''; S.biteStacks = 0;
+            S.useOn = {}; S.useCounts = {}; S.moveSquares = 0;
             S.manual = defaultState().manual;
+            // 翔空之翼：席茲的回合開始時自動獲得飛行狀態
+            if (S.essence === '席茲') S.statuses['飛行'] = true;
             refresh();
         }
+        function toggleUse(name, on) { S.useOn[name] = on; refresh(); }
+        function setUseCount(name, v) { S.useCounts[name] = Math.max(1, parseInt(v) || 1); renderBattle(); save(); }
 
         function copyOutput(which, e) {
             const text = document.getElementById(which === 'hit' ? 'hitOutput' : 'dmgOutput').textContent;
