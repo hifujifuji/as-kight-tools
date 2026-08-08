@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>天啟症候群・騎士戰鬥計算機</title>
+    <title>騎士戰鬥計算機（E-Ink）</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -17,6 +17,7 @@
             --border-light: #ccc;
             --positive: #2e6e4e;
             --negative: #8a3030;
+            --accent: #1a1a1a;
         }
 
         :root[data-theme="dark"] {
@@ -29,6 +30,7 @@
             --border-light: #45413b;
             --positive: #7fc8a0;
             --negative: #d98f8f;
+            --accent: #e8e4dc;
         }
 
         body {
@@ -267,6 +269,23 @@
             .output-panel { position: static; }
             .status-grid { grid-template-columns: 1fr; }
         }
+        /* === E-Ink Paper UI：方角、無陰影 === */
+        button, input, textarea, select { border-radius: 0; }
+        ::-webkit-scrollbar-thumb { border-radius: 0; background: var(--text); }
+
+        /* 本回合使用的效果：懸停說明氣泡 */
+        .turn-row .tip { position: relative; cursor: help; border-bottom: 1px dotted currentColor; }
+        .turn-row .tip .tip-bubble {
+            visibility: hidden; opacity: 0;
+            position: absolute; left: 0; top: 100%; margin-top: 6px; z-index: 9000;
+            width: 280px; max-width: 70vw;
+            background: var(--text); color: var(--bg);
+            padding: 9px 11px; font-size: 12px; line-height: 1.6; font-weight: 400;
+            white-space: normal; text-align: left;
+            box-shadow: 0 4px 14px rgba(0,0,0,.22);
+            transition: opacity .15s ease; pointer-events: none;
+        }
+        .turn-row .tip:hover .tip-bubble { visibility: visible; opacity: 1; }
     </style>
 </head>
 <body>
@@ -359,13 +378,13 @@
             </div>
 
             <div class="panel">
-                <details>
-                    <summary>持有效果速查</summary>
-                    <div class="details-body" id="ownedSummary"></div>
-                </details>
                 <details open>
                     <summary>本回合使用的效果</summary>
                     <div class="details-body" id="turnEffects"></div>
+                </details>
+                <details>
+                    <summary>持有效果速查</summary>
+                    <div class="details-body" id="ownedSummary"></div>
                 </details>
                 <details open>
                     <summary>狀態（自身）</summary>
@@ -1662,13 +1681,23 @@
         }
 
         // ----- 戰鬥面板 -----
+        // 依名稱取得效果說明（供懸停氣泡使用）
+        function descOf(name) {
+            const hit = allOwned().find(x => x.name === name);
+            return hit && hit.desc ? hit.desc : '';
+        }
+        function tipHTML(label, desc) {
+            if (!desc) return '<b>' + label + '</b>';
+            return '<b class="tip">' + label + '<span class="tip-bubble">' + esc(desc) + '</span></b>';
+        }
+
         function renderTurnEffects() {
             let html = '';
 
             // 移動格數（第一格免費）
             if (S.essence && S.form) {
                 const mvCost = moveApCost();
-                html += `<div class="turn-row"><b>移動格數</b>
+                html += `<div class="turn-row">${tipHTML('移動格數', '每回合第 1 格移動免費，其後每格消耗 1 行動力（席茲為其後每 2 格消耗 1 點）。')}
                     <input type="number" min="0" value="${S.moveSquares || 0}" onchange="setNum('moveSquares', this.value)">
                     <span class="t-meta">第 1 格免費，${S.essence === '席茲' ? '席茲其後每 2 格扣 1 行動力' : '其後每格扣 1 行動力'}</span>
                     <span class="t-effect">${mvCost > 0 ? '行動力 −' + mvCost : '不扣行動力'}</span>
@@ -1678,13 +1707,13 @@
             // 牙：連牙模式
             if (S.form === '牙') {
                 const sharp = S.formExtras.includes('銳牙');
-                html += `<div class="turn-row"><b>連牙</b>
+                html += `<div class="turn-row">${tipHTML('連牙', descOf('連牙'))}
                     <label><input type="radio" name="renga" ${!S.rengaMode ? 'checked' : ''} onchange="setKey('rengaMode',''); refresh()"> 不使用</label>
                     <label><input type="radio" name="renga" ${S.rengaMode === '連牙' ? 'checked' : ''} onchange="setKey('rengaMode','連牙'); refresh()"> 連牙（命中${sharp ? '−2' : '−3'}・2次攻擊）</label>
                     ${S.formExtras.includes('三連牙') ? `<label><input type="radio" name="renga" ${S.rengaMode === '三連牙' ? 'checked' : ''} onchange="setKey('rengaMode','三連牙'); refresh()"> 三連牙（命中${sharp ? '−4' : '−6'}・3次攻擊）</label>` : ''}
                 </div>`;
                 if (S.formExtras.includes('無盡咬')) {
-                    html += `<div class="turn-row"><b>無盡咬累積</b>
+                    html += `<div class="turn-row">${tipHTML('無盡咬累積', descOf('無盡咬'))}
                         <input type="number" min="0" value="${S.biteStacks}" onchange="setNum('biteStacks', this.value); refresh()"> 次 ×
                         <select onchange="setKey('biteAbility', this.value); refresh()">
                             ${['體能', '反應'].map(a => `<option ${S.biteAbility === a ? 'selected' : ''}>${a}</option>`).join('')}
@@ -1694,7 +1723,7 @@
 
             // 爪：蓄力
             if (S.form === '爪') {
-                html += `<div class="turn-row"><b>蓄力</b> 投入行動力
+                html += `<div class="turn-row">${tipHTML('蓄力', descOf('蓄力'))} 投入行動力
                     <input type="number" min="0" value="${S.chargeAP}" onchange="setNum('chargeAP', this.value); refresh()">
                     <span class="t-meta">每點+體能${S.formExtras.includes('高速蓄力') ? '；僅1點時+體能+3且優勢1' : ''}${S.formExtras.includes('三段蓄力斬') ? '；3點以上每點再+1D6' : ''}</span>
                 </div>`;
@@ -1706,7 +1735,7 @@
                 if (S.formExtras.includes('零式突貫')) modes.push('零式突貫');
                 if (S.formExtras.includes('飛翔突')) modes.push('飛翔突');
                 if (S.formExtras.includes('零式突貫．改')) modes.push('零式突貫．改');
-                html += `<div class="turn-row"><b>突擊</b>
+                html += `<div class="turn-row">${tipHTML('突擊', descOf('突擊'))}
                     <label><input type="radio" name="assault" ${!S.assaultMode ? 'checked' : ''} onchange="setKey('assaultMode',''); refresh()"> 不使用</label>
                     ${modes.map(m => `<label><input type="radio" name="assault" ${S.assaultMode === m ? 'checked' : ''} onchange="setKey('assaultMode','${m}'); refresh()"> ${m}</label>`).join('')}
                     <select onchange="setKey('assaultAbility', this.value); refresh()">
@@ -1723,7 +1752,7 @@
                 const t = x.turn;
                 const on = !!S.turnOn[x.name];
                 let row = `<div class="turn-row">
-                    <label><input type="checkbox" ${on ? 'checked' : ''} onchange="toggleTurn('${esc(x.name)}', this.checked)"> <b>${esc(x.name)}</b></label>
+                    <label><input type="checkbox" ${on ? 'checked' : ''} onchange="toggleTurn('${esc(x.name)}', this.checked)"> ${tipHTML(esc(x.name), x.desc)}</label>
                     <span class="t-meta">${esc(x.timing)}｜${esc(x.cost)}</span>`;
                 const effects = [];
                 if (t.hit) effects.push('命中' + fmtMod(t.hit));
