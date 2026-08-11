@@ -377,6 +377,8 @@
                 <ul class="notes-list" id="notesList" style="display:none"></ul>
             </div>
 
+            <button class="reset-turn-btn" onclick="resetTurn()">回合開始（重置行動力與本回合效果、紋章、手動調整；席茲自動獲得飛行）</button>
+
             <div class="panel">
                 <details open>
                     <summary>本回合使用的效果</summary>
@@ -404,7 +406,6 @@
                     </div>
                 </details>
             </div>
-            <button class="reset-turn-btn" onclick="resetTurn()">回合開始（重置行動力與本回合效果、紋章、手動調整；席茲自動獲得飛行）</button>
         </div>
     </div>
 
@@ -2013,7 +2014,8 @@
 
         function resetTurn() {
             S.turnOn = {}; S.turnInputs = {}; S.emblemOn = {};
-            S.rengaMode = ''; S.chargeAP = 0; S.assaultMode = ''; S.biteStacks = 0;
+            // 無盡咬為跨回合累積效果，回合開始不重置 S.biteStacks
+            S.rengaMode = ''; S.chargeAP = 0; S.assaultMode = '';
             S.useOn = {}; S.useCounts = {}; S.moveSquares = 0;
             S.manual = defaultState().manual;
             // 翔空之翼：席茲的回合開始時自動獲得飛行狀態
